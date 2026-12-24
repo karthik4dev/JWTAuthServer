@@ -52,6 +52,18 @@ In essence, the JWT authorization server provides the ability to handle **secure
   ```   -e spring.mail.port=MAIL PORT[Please google if you don't know. Eg: gmail:587] \```
  ```    authserver:latest ```
 
+## User login and token persistence
+
+The server uses the OAuth 2.0 Authorization Code flow for user tokens. Start authorization in a browser using the registered client:
+
+```text
+http://localhost:9000/oauth2/authorize?response_type=code&client_id=client1&redirect_uri=http://127.0.0.1:8080/login/oauth2/code/client1&scope=openid%20READ&state=change-this-state
+```
+
+Sign in with a user registered through `/saveuser`, approve the requested consent, and capture the `code` query parameter sent to the redirect URI. Exchange it at `POST http://localhost:9000/oauth2/token` with HTTP Basic client credentials (`client1` and the configured client secret), and form fields `grant_type=authorization_code`, `code`, and the same `redirect_uri`. The default development client secret is `secret`; set `authserver.oauth2.client-secret` to a strong secret before the first startup in a deployed environment.
+
+Issued authorizations and tokens are stored in the `oauth2_authorization` table, keyed by the authenticated user's username. The client registration and user consent are persisted in `oauth2_registered_client` and `oauth2_authorization_consent`. A normal form login creates a browser session; it does not issue a bearer token unless the login is part of this OAuth authorization flow.
+
 ## changes to be done in upcoming editions ##
 1. Run it with OpenJDK :white_check_mark:
 2. Run it with Docker :white_check_mark:

@@ -3,12 +3,10 @@ import com.karthikProjects.AuthServer.Userfolder.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.util.AssertionErrors;
 
 import java.util.ArrayList;
 
-@TestPropertySource("/application.properties")
 @org.springframework.test.context.ActiveProfiles("test")
 @SpringBootTest
 class AuthServerApplicationTests {
