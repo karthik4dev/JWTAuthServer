@@ -2,6 +2,7 @@ package com.karthikProjects.AuthServer.Configuration;
 
 import com.karthikProjects.AuthServer.Userfolder.Scopes;
 import com.karthikProjects.AuthServer.Userfolder.UserService;
+import com.karthikProjects.AuthServer.Userfolder.Users;
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
@@ -9,7 +10,9 @@ import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 import org.osgi.resource.Resource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.jdbc.DataSourceBuilder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
@@ -33,6 +36,10 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.authorization.JdbcOAuth2AuthorizationConsentService;
+import org.springframework.security.oauth2.server.authorization.JdbcOAuth2AuthorizationService;
+import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationConsentService;
+import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService;
 import org.springframework.security.oauth2.server.authorization.client.InMemoryRegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.client.JdbcRegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
@@ -46,11 +53,14 @@ import org.springframework.security.web.util.matcher.MediaTypeRequestMatcher;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 
 import javax.sql.DataSource;
+import java.beans.ConstructorProperties;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Configuration
@@ -65,6 +75,8 @@ public class ConfigClass {
     public static PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
     }
+
+
 
     @Bean
     AuthenticationProvider authenticationProvider() {
@@ -84,7 +96,10 @@ public class ConfigClass {
 
     @Bean
     @Order(1)
-    public SecurityFilterChain authorizationServerSecurityFilterChain(HttpSecurity http) {
+    public SecurityFilterChain authorizationServerSecurityFilterChain(
+            HttpSecurity http,
+            OAuth2AuthorizationService authorizationService,
+            OAuth2AuthorizationConsentService authorizationConsentService) {
         try {
             OAuth2AuthorizationServerConfigurer authorizationServerConfigurer =
                     new OAuth2AuthorizationServerConfigurer();
@@ -94,6 +109,8 @@ public class ConfigClass {
                     .securityMatcher(authorizationServerConfigurer.getEndpointsMatcher())
                     .with(authorizationServerConfigurer, (authorizationServer) ->
                             authorizationServer
+                                    .authorizationService(authorizationService)
+                                    .authorizationConsentService(authorizationConsentService)
                                     .oidc(Customizer.withDefaults())
                     )
                     .authorizeHttpRequests((authorize) ->
@@ -138,32 +155,81 @@ public class ConfigClass {
 
 
     @Bean
-    public RegisteredClientRepository registeredClientRepository(JdbcTemplate jdbcTemplate) {
-        JdbcRegisteredClientRepository jdbcRegisteredClientRepository;
-        RegisteredClient client1 = RegisteredClient.withId(UUID.randomUUID().toString())
-                .clientId("client1")
-                .clientName("Karthik P N")
-                .clientSecret(passwordEncoder().encode("secret"))
-                .scope(Scopes.READ.name())
-                .scope(Scopes.ADMIN.name())
-                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
-                .authorizationGrantType(AuthorizationGrantType.CLIENT_CREDENTIALS)
-                .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
-                .redirectUri("http://127.0.0.1:8080/login/oauth2/code/oidc-client")
-                .postLogoutRedirectUri("http://127.0.0.1:8080/")
-                .tokenSettings(TokenSettings.builder().accessTokenTimeToLive(Duration.ofHours(24)).build())
-                .clientSettings(ClientSettings.builder().requireAuthorizationConsent(true).build())
-                .build();
-        try {
-            jdbcRegisteredClientRepository = new JdbcRegisteredClientRepository(jdbcTemplate);
-            if(jdbcRegisteredClientRepository.findByClientId("client1") == null) {
-                jdbcRegisteredClientRepository.save(client1);
+    public RegisteredClientRepository registeredClientRepository(
+            JdbcTemplate jdbcTemplate,
+            @Value("${authserver.oauth2.client-secret:secret}") String clientSecret) {
+        initializeOAuth2Schema(jdbcTemplate);
+
+        JdbcRegisteredClientRepository repository = new JdbcRegisteredClientRepository(jdbcTemplate);
+        if (repository.findByClientId("client1") == null) {
+            RegisteredClient client = RegisteredClient.withId(UUID.randomUUID().toString())
+                    .clientId("client1")
+                    .clientIdIssuedAt(Instant.now())
+                    .clientSecret(passwordEncoder().encode(clientSecret))
+                    .clientName("Auth Server Test Client")
+                    .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
+                    .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
+                    .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                    .authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
+                    .authorizationGrantType(AuthorizationGrantType.CLIENT_CREDENTIALS)
+                    .redirectUri("http://127.0.0.1:8080/login/oauth2/code/client1")
+                    .postLogoutRedirectUri("http://127.0.0.1:8080/")
+                    .scope("openid")
+                    .scope("READ")
+                    .scope("ADMIN")
+                    .clientSettings(ClientSettings.builder().requireAuthorizationConsent(true).build())
+                    .tokenSettings(TokenSettings.builder()
+                            .accessTokenTimeToLive(Duration.ofMinutes(5))
+                            .refreshTokenTimeToLive(Duration.ofDays(30))
+                            .build())
+                    .build();
+            repository.save(client);
+        }
+        return repository;
+    }
+
+    @Bean
+    OAuth2AuthorizationService authorizationService(JdbcTemplate jdbcTemplate, RegisteredClientRepository registeredClientRepository) {
+        initializeOAuth2Schema(jdbcTemplate);
+        return new JdbcOAuth2AuthorizationService(jdbcTemplate, registeredClientRepository);
+    }
+
+    @Bean
+    OAuth2AuthorizationConsentService authorizationConsentService(
+            JdbcTemplate jdbcTemplate, RegisteredClientRepository registeredClientRepository) {
+        initializeOAuth2Schema(jdbcTemplate);
+        return new JdbcOAuth2AuthorizationConsentService(jdbcTemplate, registeredClientRepository);
+    }
+
+    private void initializeOAuth2Schema(JdbcTemplate jdbcTemplate) {
+        try (java.sql.Connection connection = jdbcTemplate.getDataSource().getConnection()) {
+            java.sql.DatabaseMetaData metaData = connection.getMetaData();
+            initializeTable(jdbcTemplate, metaData, "oauth2_registered_client",
+                    "classpath:schema/oauth2-registered-client-schema.sql");
+            initializeTable(jdbcTemplate, metaData, "oauth2_authorization",
+                    metaData.getDatabaseProductName().toLowerCase().contains("h2")
+                            ? "classpath:schema/oauth2-authorization-schema-h2.sql"
+                            : "classpath:schema/oauth2-authorization-schema.sql");
+            initializeTable(jdbcTemplate, metaData, "oauth2_authorization_consent",
+                    "classpath:schema/oauth2-authorization-consent-schema.sql");
+        } catch (java.sql.SQLException ex) {
+            throw new IllegalStateException("Unable to initialize OAuth2 JDBC tables", ex);
+        }
+    }
+
+    private void initializeTable(JdbcTemplate jdbcTemplate, java.sql.DatabaseMetaData metaData,
+                                String tableName, String schemaLocation) throws java.sql.SQLException {
+        try (java.sql.ResultSet tables = metaData.getTables(null, null, "%", new String[]{"TABLE"})) {
+            while (tables.next()) {
+                if (tableName.equalsIgnoreCase(tables.getString("TABLE_NAME"))) {
+                    return;
+                }
             }
-        } catch (Exception e) {
-            throw new RuntimeException("Cannot save registered client", e);
         }
 
-        return jdbcRegisteredClientRepository;
+        ResourceDatabasePopulator populator = new ResourceDatabasePopulator(
+                new ClassPathResource(schemaLocation.substring("classpath:".length())));
+        populator.execute(jdbcTemplate.getDataSource());
     }
 
     @Bean

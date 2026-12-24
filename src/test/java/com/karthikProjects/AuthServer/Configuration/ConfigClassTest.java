@@ -15,10 +15,20 @@ import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Date;
 import java.util.UUID;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.core.AuthorizationGrantType;
+import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.authorization.OAuth2Authorization;
+import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService;
+import org.springframework.security.oauth2.server.authorization.OAuth2TokenType;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
+
+import java.time.Instant;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,19 +46,59 @@ public class ConfigClassTest {
     @Test
     public void testRegisteredClientRepository_containsClientAndScopes() {
         ConfigClass config = new ConfigClass();
-        RegisteredClientRepository repo = config.registeredClientRepository();
-        // InMemoryRegisteredClientRepository provides findByClientId(String)
+        JdbcDataSource dataSource = new JdbcDataSource();
+        dataSource.setURL("jdbc:h2:mem:authserver-test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+        dataSource.setUser("sa");
+        dataSource.setPassword("");
+        JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
+
+        RegisteredClientRepository repo = config.registeredClientRepository(jdbcTemplate, "secret");
         try {
-            var client = (org.springframework.security.oauth2.server.authorization.client.RegisteredClient)
-                    repo.findByClientId("client1");
+            var client = repo.findByClientId("client1");
             assertNotNull(client, "Registered client 'client1' should exist");
             assertTrue(client.getScopes().contains("READ"), "Scopes should contain READ");
             assertTrue(client.getScopes().contains("ADMIN"), "Scopes should contain ADMIN");
+            assertTrue(ConfigClass.passwordEncoder().matches("secret", client.getClientSecret()));
+            assertTrue(client.getAuthorizationGrantTypes().contains(AuthorizationGrantType.AUTHORIZATION_CODE));
         } catch (NoSuchMethodError | AbstractMethodError e) {
-            // Some RegisteredClientRepository implementations expose different APIs;
-            // fall back to ensuring the repository itself was created.
             assertNotNull(repo);
         }
+    }
+
+    @Test
+    public void authorizationService_persistsUserAccessToken() {
+        ConfigClass config = new ConfigClass();
+        JdbcDataSource dataSource = new JdbcDataSource();
+        dataSource.setURL("jdbc:h2:mem:authserver-authorization-test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+        dataSource.setUser("sa");
+        dataSource.setPassword("");
+        JdbcTemplate jdbcTemplate = new JdbcTemplate(dataSource);
+        RegisteredClientRepository clientRepository = config.registeredClientRepository(jdbcTemplate, "secret");
+        OAuth2AuthorizationService authorizationService =
+                config.authorizationService(jdbcTemplate, clientRepository);
+        var client = clientRepository.findByClientId("client1");
+        assertNotNull(client);
+        Instant issuedAt = Instant.now();
+        OAuth2AccessToken accessToken = new OAuth2AccessToken(
+                OAuth2AccessToken.TokenType.BEARER,
+                "user-access-token",
+                issuedAt,
+                issuedAt.plusSeconds(300),
+                Set.of("READ"));
+        OAuth2Authorization authorization = OAuth2Authorization.withRegisteredClient(client)
+                .principalName("alice")
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .authorizedScopes(Set.of("READ"))
+                .accessToken(accessToken)
+                .build();
+
+        authorizationService.save(authorization);
+
+        OAuth2Authorization storedAuthorization =
+                authorizationService.findByToken("user-access-token", OAuth2TokenType.ACCESS_TOKEN);
+        assertNotNull(storedAuthorization);
+        assertEquals("alice", storedAuthorization.getPrincipalName());
+        assertEquals("user-access-token", storedAuthorization.getAccessToken().getToken().getTokenValue());
     }
 
     @Test
@@ -95,4 +145,3 @@ public class ConfigClassTest {
         assertEquals("sub", decoded.getSubject());
     }
 }
-
